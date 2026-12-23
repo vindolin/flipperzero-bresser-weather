@@ -281,13 +281,15 @@ static void format_list_value(const Sensor* sensor, uint8_t mode, char* out, siz
         }
         break;
     case ListReadingStatus: {
-        const char* batt = sensor->battery_ok ? "OK" : "LO";
+        /* A 6-in-1 station may be heard first through a rain frame, which does
+         * not carry the battery flag. */
+        bool batt_known = sensor->fields & BresserFieldBattery;
+        const char* batt = !batt_known ? "--" : sensor->battery_ok ? "OK" : "LO";
         if(sensor->rssi > -99.5f && sensor->rssi < 0.0f) {
             snprintf(out, size, "%s %3.0fdBm", batt, (double)sensor->rssi);
         } else if(sensor->rssi > -200.0f && sensor->rssi <= -99.5f) {
             /* One-character battery flag keeps the spacing at <= -100 dBm. */
-            snprintf(
-                out, size, "%c %4.0fdBm", sensor->battery_ok ? 'O' : 'L', (double)sensor->rssi);
+            snprintf(out, size, "%c %4.0fdBm", !batt_known ? '-' : batt[0], (double)sensor->rssi);
         } else {
             snprintf(out, size, "%s %3s%s", batt, "--", "dBm");
         }
@@ -674,7 +676,8 @@ static void draw_detail(Canvas* canvas, void* context) {
 
     /* Battery / RSSI / channel */
     char batt[8];
-    snprintf(batt, sizeof(batt), "%s", sensor.battery_ok ? "OK" : "LOW");
+    bool batt_known = sensor.fields & BresserFieldBattery;
+    snprintf(batt, sizeof(batt), "%s", !batt_known ? "--" : sensor.battery_ok ? "OK" : "LOW");
     char channel[6];
     if(sensor.protocol == BresserProtocol6in1) {
         snprintf(channel, sizeof(channel), "ch%u", sensor.channel);
@@ -745,9 +748,12 @@ static bool apply_reading(App* app, const BresserReading* reading, float rssi) {
     sensor->id = reading->id;
     sensor->sensor_type = reading->sensor_type;
     sensor->channel = reading->channel;
-    sensor->battery_ok = reading->battery_ok;
     sensor->startup = reading->startup;
 
+    if(reading->fields & BresserFieldBattery) {
+        sensor->fields |= BresserFieldBattery;
+        sensor->battery_ok = reading->battery_ok;
+    }
     if(reading->fields & BresserFieldTemp) {
         sensor->fields |= BresserFieldTemp;
         sensor->temp_c = reading->temp_c;
