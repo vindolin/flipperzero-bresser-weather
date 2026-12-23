@@ -898,13 +898,25 @@ static void log_radio_registers(void) {
     FURI_LOG_I(TAG, "%s", msg);
 }
 
-static uint8_t cc1101_rx_bytes_status(void) {
+static uint8_t cc1101_rx_bytes_read(void) {
     uint8_t tx[2] = {0xFB, 0}; // RXBYTES status register, burst read
     uint8_t rx[2] = {0};
     furi_hal_spi_acquire(&furi_hal_spi_bus_handle_subghz);
     furi_hal_spi_bus_trx(&furi_hal_spi_bus_handle_subghz, tx, rx, sizeof(tx), 1000);
     furi_hal_spi_release(&furi_hal_spi_bus_handle_subghz);
     return rx[1];
+}
+
+/* CC1101 errata: RXBYTES can be read wrongly while the radio is updating it, so
+ * repeat until two consecutive reads agree. */
+static uint8_t cc1101_rx_bytes_status(void) {
+    uint8_t previous = cc1101_rx_bytes_read();
+    for(uint8_t i = 0; i < 4; ++i) {
+        uint8_t current = cc1101_rx_bytes_read();
+        if(current == previous) return current;
+        previous = current;
+    }
+    return 0; /* still changing: try again on the next poll */
 }
 
 static void cc1101_read_rx_fifo(uint8_t* data, uint8_t size) {
@@ -940,8 +952,11 @@ static int32_t rx_thread_callback(void* context) {
     while(app->rx_running) {
         uint8_t status = cc1101_rx_bytes_status();
         if(status & 0x80) {
-            /* RX FIFO overflow: restart the packet engine. */
+            /* RX FIFO overflow. SFRX leaves the chip in IDLE, so reception has
+             * to be started again explicitly. */
             furi_hal_subghz_flush_rx();
+            furi_hal_subghz_idle();
+            furi_hal_subghz_rx();
         } else if((status & 0x7f) >= 29) {
             /* 27-byte fixed packet + RSSI + LQI appended by the packet engine. */
             uint8_t packet[29];
@@ -950,9 +965,9 @@ static int32_t rx_thread_callback(void* context) {
                 int8_t rssi_raw = (int8_t)packet[27];
                 float rssi = (float)rssi_raw * 0.5f - 74.0f;
                 handle_packet(app, &packet[1], rssi);
-            } else {
-                furi_hal_subghz_flush_rx();
             }
+            /* Otherwise noise matched the sync word. The packet has already been
+             * read out; flushing here, in RX, would leave the receiver deaf. */
         }
         furi_delay_ms(3);
     }
@@ -981,12 +996,12 @@ static void radio_start(App* app) {
     furi_hal_subghz_load_custom_preset(bresser_radio_preset);
     furi_hal_subghz_set_frequency_and_path(BRESSER_FREQUENCY);
     furi_hal_subghz_flush_rx();
+    furi_hal_subghz_rx();
 
     app->rx_running = true;
     app->rx_thread = furi_thread_alloc_ex("BresserRx", 4096, rx_thread_callback, app);
     furi_thread_start(app->rx_thread);
 
-    furi_hal_subghz_rx();
     log_radio_registers();
     app->radio_ok = true;
     FURI_LOG_I(TAG, "Listening on 868.300 MHz, 2-FSK 8.21 kBaud (packet mode)");
