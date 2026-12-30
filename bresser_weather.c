@@ -983,7 +983,8 @@ static void radio_start(App* app) {
     furi_hal_subghz_flush_rx();
 
     app->rx_running = true;
-    app->rx_thread = furi_thread_alloc_ex("BresserRx", 4096, rx_thread_callback, app);
+    /* 550 bytes used, measured with known packets. */
+    app->rx_thread = furi_thread_alloc_ex("BresserRx", 1536, rx_thread_callback, app);
     furi_thread_start(app->rx_thread);
 
     furi_hal_subghz_rx();
